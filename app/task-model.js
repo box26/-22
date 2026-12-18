@@ -76,28 +76,3 @@ export function nextStamp(previous = "") {
   const clock = Math.max(Date.now(), (Number(previous.split("-")[0]) || 0) + 1);
   return String(clock).padStart(13, "0") + "-" + newId();
 }
-
-export function demoRecords(today) {
-  const entries = [
-    ["Спланировать неделю", "work", "medium", 0, "08:30", "09:00", true],
-    ["Подготовить отчёт по проекту", "work", "high", 0, "10:30", "11:30"],
-    ["Записаться к стоматологу", "health", "medium", 0, "13:00", "13:30"],
-    ["Купить продукты", "home", "low", 0, "18:00", "18:30"],
-    ["Прочитать главу книги", "personal", "low", 0, "20:00", "20:30", true],
-    ["Отправить документы", "work", "high", -1, "", ""],
-    ["Забрать заказ", "personal", "medium", 2, "17:00", "17:30"],
-    ["Разобрать заметки", "study", "low", 4, "", ""],
-    ["Составить список покупок", "home", "low", -2, "", "", true],
-    ["Проверить расписание", "study", "medium", -3, "", "", true],
-    ["Отправить письмо", "work", "low", -3, "", "", true],
-    ["Запланировать тренировку", "health", "low", -5, "", "", true],
-  ];
-  return Object.fromEntries(entries.map(([title, category, priority, offset, start, end, done], index) => {
-    const id = "t:demo-" + index;
-    const date = shiftDay(today, offset);
-    return [id, { id, stamp: nextStamp(), data: {
-      title, category, priority, date, start, end, repeat: "none", reminder: "", notes: "",
-      doneAt: done ? date : "", demo: true,
-    } }];
-  }));
-}

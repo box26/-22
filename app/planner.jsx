@@ -6,13 +6,13 @@ import {
   ChevronRight, CircleAlert, Clock3, Cloud, LayoutGrid, ListTodo, Moon, Plus, Search,
   Settings, Sun, UserRound,
 } from "lucide-react";
-import { authClient, usePlannerData } from "./use-planner-data";
+import { usePlannerData } from "./use-planner-data";
 import {
   capitalize, categories, dateKey, humanDate, isLate, newId, occurrence, parseDay, recordsToTasks,
   shiftDay, shortDate, tasksOnDay, todayKey,
 } from "./task-model";
 import { Analytics, Calendar, Schedule, TaskList } from "./planner-views";
-import { AccountDialog, TaskDialog, useReminders } from "./planner-dialogs";
+import { AccessScreen, AccountDialog, TaskDialog, useReminders } from "./planner-dialogs";
 
 const nav = [
   ["today", "Мой день", LayoutGrid],
@@ -30,6 +30,10 @@ const descriptions = {
 
 export default function Planner() {
   const data = usePlannerData();
+  return data.unlocked ? <PlannerWorkspace data={data} /> : <AccessScreen data={data} />;
+}
+
+function PlannerWorkspace({ data }) {
   const [view, setView] = useState("today");
   const [day, setDay] = useState("");
   const [month, setMonth] = useState("");
@@ -107,7 +111,7 @@ export default function Planner() {
     (category === "all" || task.category === category) &&
     (task.title + " " + (task.notes || "")).toLocaleLowerCase("ru").includes(query.trim().toLocaleLowerCase("ru")),
   );
-  const reminders = useReminders({ today, tasks, records: data.records, now, ready: data.ready, owner: data.session?.user.id });
+  const reminders = useReminders({ today, tasks, records: data.records, now, ready: data.ready, owner: "shared" });
 
   function go(next, nextFilter = "all") {
     setView(next);
@@ -134,7 +138,7 @@ export default function Planner() {
     const id = editing.id || "t:" + newId();
     const prior = data.records[id]?.data;
     const doneAt = values.repeat === "none" && prior?.repeat === "none" ? prior.doneAt : "";
-    if (data.change([[id, { ...values, doneAt, demo: false }]])) {
+    if (data.change([[id, { ...values, doneAt }]])) {
       setEditing(null);
       setMessage(prior ? "Задача обновлена" : "Задача добавлена");
     }
@@ -167,7 +171,6 @@ export default function Planner() {
 
   const list = <TaskList rows={rows} toggle={toggle} edit={editTask} now={now} />;
   const search = <label className="search"><Search size={17} /><input aria-label="Поиск задач" placeholder="Поиск задач" value={query} onChange={(event) => setQuery(event.target.value)} /></label>;
-  const accountText = data.session?.user.email || "Личный профиль";
   const upcoming = Array.from({ length: today ? 7 : 0 }, (_, index) => shiftDay(today, index + 1))
     .flatMap((date) => tasksOnDay(tasks, date, data.records).filter((task) => !task.done)).slice(0, 3);
   const monthControls = (offset) => {
@@ -188,9 +191,9 @@ export default function Planner() {
       )}</nav>
       <div className="sidebar-bottom">
         <button className="side-settings" onClick={() => setAccount(true)}><Settings size={19} /> Настройки</button>
-        <button className="profile" onClick={() => setAccount(true)} aria-label={accountText}>
+        <button className="profile" onClick={() => setAccount(true)} aria-label="Личный планировщик">
           <span className="avatar"><UserRound size={18} /></span>
-          <span><strong>{accountText}</strong><small>{data.session ? "Облачный аккаунт" : "Личное пространство"}</small></span>
+          <span><strong>Личный планировщик</strong><small>Общий список задач</small></span>
           <ChevronRight size={16} className="profile-arrow" />
         </button>
       </div>
@@ -285,12 +288,7 @@ export default function Planner() {
     </div>
 
     {editing && <TaskDialog task={editing} save={saveTask} remove={deleteTask} close={() => setEditing(null)} />}
-    {account && <AccountDialog close={() => setAccount(false)} theme={theme} toggleTheme={toggleTheme} install={install}
-      data={data} signIn={authClient} notify={setMessage}
-      removeDemo={() => {
-        const ids = Object.values(data.records).filter(({ data }) => data?.demo).map(({ id }) => [id, null]);
-        if (data.change(ids)) setMessage("Примеры удалены");
-      }} />}
+    {account && <AccountDialog close={() => setAccount(false)} theme={theme} toggleTheme={toggleTheme} install={install} data={data} />}
     {(message || (reminders.alerts.length > 0 && !showNotices)) && <div className="toast" role="status">
       {message ? <><Check size={17} />{message}</> : <><Bell size={17} /><button onClick={() => setShowNotices(true)}>{reminders.alerts[0].task.title}</button></>}
     </div>}

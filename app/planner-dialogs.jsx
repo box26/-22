@@ -1,7 +1,6 @@
-import { Cloud, Download, Moon, Sun, Trash2, X } from "lucide-react";
+import { CalendarCheck, Cloud, Download, Moon, Sun, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { categories, priorities, repeats, shiftDay, tasksOnDay } from "./task-model";
-import { cloudConfigured } from "./use-planner-data";
 
 function Dialog({ title, close, children }) {
   const ref = useRef(null);
@@ -63,63 +62,55 @@ export function TaskDialog({ task, save, remove, close }) {
   </Dialog>;
 }
 
-export function AccountDialog({ close, theme, toggleTheme, data, install, signIn, notify, removeDemo }) {
-  const [mode, setMode] = useState("login");
+export function AccessScreen({ data }) {
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
-  const [info, setInfo] = useState("");
 
   async function submit(event) {
     event.preventDefault();
-    const fields = new FormData(event.currentTarget);
-    const credentials = { email: fields.get("email"), password: fields.get("password") };
+    const code = new FormData(event.currentTarget).get("code").trim();
     setWorking(true);
     setError("");
-    setInfo("");
-    try {
-      const auth = signIn().auth;
-      const result = mode === "login" ? await auth.signInWithPassword(credentials) :
-        await auth.signUp({ ...credentials, options: { emailRedirectTo: window.location.origin } });
-      if (result.error) {
-        const friendly = { invalid_credentials: "Проверьте email и пароль.", email_not_confirmed: "Подтвердите email по ссылке в письме.", signup_disabled: "Регистрация отключена для этого проекта." };
-        setError(friendly[result.error.code] || result.error.message);
-      } else if (!result.data.session) setInfo("Проверьте почту и подтвердите регистрацию по ссылке.");
-    } catch {
-      setError("Не удалось подключиться к сервису входа.");
-    } finally {
-      setWorking(false);
-    }
+    setError(await data.unlock(code));
+    setWorking(false);
   }
+
+  return <main className="access-screen">
+    <section className="panel access-panel">
+      <span className="brand-mark"><CalendarCheck size={23} /></span>
+      <h1>Мой Планировщик22</h1>
+      {data.unlocked === null ? <p className="muted" role="status">Проверяем доступ…</p> :
+        <form className="task-form" onSubmit={submit}>
+          <label>Код доступа<input name="code" type="password" inputMode="numeric" autoComplete="current-password" autoFocus required maxLength={16} /></label>
+          {error && <p role="alert" className="form-error">{error}</p>}
+          <button className="primary" type="submit" disabled={working}>Открыть планировщик</button>
+        </form>}
+    </section>
+  </main>;
+}
+
+export function AccountDialog({ close, theme, toggleTheme, data, install }) {
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState("");
 
   return <Dialog title="Настройки" close={close}>
     <div className="account-body">
       <section className="setting-section"><h3><Cloud size={18} /> Синхронизация</h3>
-        {data.session ? <><p>{data.session.user.email} · {data.status}</p>
-          <div className="setting-actions">
-            <button className="secondary" onClick={data.sync}>Синхронизировать</button>
-            <button className="secondary" onClick={() => {
-              const count = data.importGuest();
-              if (count !== null) notify(count ? "Локальные задачи добавлены в аккаунт" : "Новых локальных задач нет");
-            }}>Добавить локальные задачи</button>
-            <button className="link-button" onClick={async () => {
-              const result = await signIn().auth.signOut({ scope: "local" });
-              if (result.error) setError(result.error.message);
-            }}>Выйти</button>
-          </div></> : cloudConfigured ? <form className="task-form" onSubmit={submit}>
-          <p>Войдите с тем же email на телефоне и компьютере.</p>
-          <label>Email<input type="email" name="email" autoComplete="email" required placeholder="name@example.com" /></label>
-          <label>Пароль<input type="password" name="password" autoComplete={mode === "login" ? "current-password" : "new-password"} required minLength={6} /></label>
-          <div className="setting-actions"><button className="primary" type="submit" disabled={working}>{mode === "login" ? "Войти" : "Создать аккаунт"}</button>
-            <button type="button" className="link-button" onClick={() => { setMode(mode === "login" ? "signup" : "login"); setError(""); setInfo(""); }}>{mode === "login" ? "Регистрация" : "У меня есть аккаунт"}</button></div>
-        </form> : <p>Задачи сохраняются в этом браузере. Для синхронизации подключите Supabase по инструкции в README.</p>}
+        <p role="status">{data.status}</p>
+        <div className="setting-actions">
+          <button className="secondary" onClick={data.sync}>Синхронизировать сейчас</button>
+          <button className="link-button" disabled={working} onClick={async () => {
+            setWorking(true);
+            setError(await data.lock());
+            setWorking(false);
+          }}>Закрыть доступ</button>
+        </div>
         {error && <p role="alert" className="form-error">{error}</p>}
-        {info && <p role="status">{info}</p>}
       </section>
       <section className="setting-section"><h3>{theme === "light" ? <Sun size={18} /> : <Moon size={18} />} Оформление</h3>
         <button className="secondary" onClick={toggleTheme}>{theme === "light" ? "Включить тёмную тему" : "Включить светлую тему"}</button></section>
       <section className="setting-section"><h3><Download size={18} /> Установка</h3>
         {install ? <button className="secondary" onClick={() => install.prompt()}>Установить приложение</button> : <p>Откройте меню Chrome или Edge и выберите «Установить приложение» или «Добавить на главный экран», когда браузер предложит установку.</p>}</section>
-      {Object.values(data.records).some(({ data }) => data?.demo) && <section className="setting-section"><button className="danger" onClick={removeDemo}><Trash2 size={17} /> Удалить демонстрационные задачи</button></section>}
     </div>
   </Dialog>;
 }

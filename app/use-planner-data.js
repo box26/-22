@@ -1,130 +1,190 @@
 "use client";
 
-import { createClient } from "@supabase/supabase-js";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { demoRecords, nextStamp, todayKey } from "./task-model";
+import { nextStamp } from "./task-model";
 
-const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-let client;
-export function authClient() {
-  if (!url || !key || typeof window === "undefined") return null;
-  client ??= createClient(url, key);
-  return client;
-}
-export const cloudConfigured = Boolean(url && key);
+const storagePrefix = "planner22:data:";
+const sharedKey = storagePrefix + "shared";
+const accessMarker = "planner22:unlocked-until";
+const accessLifetime = 30 * 24 * 60 * 60 * 1000;
+const empty = { records: {}, pending: {} };
 
-const storeKey = (owner) => "planner22:data:" + owner;
-const empty = () => ({ records: {}, pending: {} });
-const unloaded = empty();
-function load(owner) {
-  return JSON.parse(localStorage.getItem(storeKey(owner)) || "null") ?? empty();
+function load(key = sharedKey) {
+  return JSON.parse(localStorage.getItem(key) || "null") ?? { records: {}, pending: {} };
 }
-function store(owner, data) {
-  localStorage.setItem(storeKey(owner), JSON.stringify(data));
+
+function store(data) {
+  localStorage.setItem(sharedKey, JSON.stringify(data));
 }
+
 function mergeCloud(records, incoming) {
   for (const row of incoming) {
     if (row.stamp > (records[row.id]?.stamp || "")) records[row.id] = row;
   }
 }
 
+function migrateLocalTasks() {
+  const data = load();
+  if (data.imported) return data;
+
+  const guest = load(storagePrefix + "guest");
+  const projectUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const project = projectUrl ? new URL(projectUrl).hostname.split(".")[0] : "";
+  const oldSession = JSON.parse(localStorage.getItem("sb-" + project + "-auth-token") || "null");
+  const oldOwner = oldSession?.user?.id;
+  const accountKeys = Object.keys(localStorage).filter((key) =>
+    key.startsWith(storagePrefix) && /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(key.slice(storagePrefix.length)),
+  );
+  const accountKey = oldOwner ? storagePrefix + oldOwner : accountKeys.length === 1 ? accountKeys[0] : null;
+  const sources = accountKey ? [guest, load(accountKey)] : [guest];
+
+  for (const source of sources) {
+    const taskIds = new Set(Object.values(source.records)
+      .filter(({ id, data }) => id.startsWith("t:") && data && !data.demo).map(({ id }) => id));
+    for (const row of Object.values(source.records)) {
+      const taskId = row.id.startsWith("c:") ? row.id.slice(2, -11) : row.id;
+      const pendingDeletion = source !== guest && row.data === null && Object.hasOwn(source.pending, row.id);
+      if (!taskIds.has(taskId) && !pendingDeletion) continue;
+      if (row.stamp <= (data.records[row.id]?.stamp || "")) continue;
+      data.records[row.id] = row;
+      data.pending[row.id] = row.stamp;
+    }
+  }
+
+  data.imported = true;
+  store(data);
+  return data;
+}
+
 export function usePlannerData() {
-  const [session, setSession] = useState(undefined);
-  const [snapshot, setSnapshot] = useState({ owner: null, data: empty() });
+  const [unlocked, setUnlocked] = useState(null);
+  const [snapshot, setSnapshot] = useState(null);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [online, setOnline] = useState(true);
-  const busy = useRef(new Set());
-  const current = useRef(null);
-  const owner = session === undefined ? null : session?.user.id || "guest";
-  current.current = { owner, session };
+  const busy = useRef(false);
+  const access = useRef(false);
 
-  useEffect(() => {
-    const auth = authClient();
-    if (!auth) { setSession(null); return; }
-    const { data } = auth.auth.onAuthStateChange((_event, next) => setSession(next));
-    return () => data.subscription.unsubscribe();
+  const remember = useCallback((allowed) => {
+    access.current = allowed;
+    try {
+      if (allowed) localStorage.setItem(accessMarker, String(Date.now() + accessLifetime));
+      else localStorage.removeItem(accessMarker);
+    } catch {
+      // The access cookie still works when the offline marker cannot be stored.
+    }
+    if (!allowed) {
+      setSnapshot(null);
+      setStatus("");
+    }
+    setUnlocked(allowed);
   }, []);
 
   useEffect(() => {
-    function connection() { setOnline(navigator.onLine); }
-    connection();
-    window.addEventListener("online", connection);
-    window.addEventListener("offline", connection);
-    return () => {
-      window.removeEventListener("online", connection);
-      window.removeEventListener("offline", connection);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!owner) return;
-    function refresh() {
+    let active = true;
+    async function checkAccess() {
       try {
-        if (owner === "guest" && !localStorage.getItem(storeKey(owner))) {
-          store(owner, { records: demoRecords(todayKey()), pending: {} });
-        }
-        setSnapshot({ owner, data: load(owner) });
+        const response = await fetch("/api/access", { cache: "no-store", signal: AbortSignal.timeout(5000) });
+        if (!response.ok) throw new Error();
+        const { unlocked } = await response.json();
+        if (active) remember(unlocked === true);
       } catch {
-        setError("Не удалось прочитать данные браузера");
+        if (!active) return;
+        let allowed = false;
+        try { allowed = Number(localStorage.getItem(accessMarker)) > Date.now(); } catch {}
+        access.current = allowed;
+        setUnlocked(allowed);
       }
     }
-    setStatus("");
-    setError("");
-    refresh();
-    const onStorage = (event) => { if (event.key === storeKey(owner)) refresh(); };
+    function connection() { setOnline(navigator.onLine); }
+    function onStorage(event) {
+      if (event.key === accessMarker && !event.newValue) {
+        access.current = false;
+        setSnapshot(null);
+        setStatus("");
+        setUnlocked(false);
+      } else if (event.key === accessMarker && !access.current) {
+        checkAccess();
+      }
+    }
+
+    connection();
+    checkAccess();
+    window.addEventListener("online", connection);
+    window.addEventListener("offline", connection);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      active = false;
+      window.removeEventListener("online", connection);
+      window.removeEventListener("offline", connection);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [remember]);
+
+  useEffect(() => {
+    if (!unlocked) return;
+    try {
+      setSnapshot(migrateLocalTasks());
+      setError("");
+    } catch {
+      setError("Не удалось прочитать данные браузера");
+    }
+    function onStorage(event) {
+      if (event.key !== sharedKey || !access.current) return;
+      try { setSnapshot(load()); } catch { setError("Не удалось прочитать данные браузера"); }
+    }
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
-  }, [owner]);
+  }, [unlocked]);
 
   const change = useCallback((edits) => {
-    if (!owner) return false;
+    if (!access.current) return false;
     try {
-      const data = load(owner);
+      const data = load();
       for (const [id, value] of edits) {
         const stamp = nextStamp(data.records[id]?.stamp);
         data.records[id] = { id, stamp, data: value };
-        if (owner !== "guest") data.pending[id] = stamp;
+        data.pending[id] = stamp;
       }
-      store(owner, data);
-      setSnapshot({ owner, data });
+      store(data);
+      setSnapshot(data);
       setError("");
       return true;
     } catch {
       setError("Не удалось сохранить данные в браузере");
       return false;
     }
-  }, [owner]);
+  }, []);
 
   const sync = useCallback(async () => {
-    const { owner, session } = current.current;
-    if (!session || !navigator.onLine || busy.current.has(owner)) return;
-    busy.current.add(owner);
+    if (!access.current || !navigator.onLine || busy.current) return;
+    busy.current = true;
     setStatus("Синхронизация…");
-    const updateStatus = (message) => { if (current.current.owner === owner) setStatus(message); };
     try {
-      const initial = load(owner);
+      const initial = load();
       const pending = Object.keys(initial.pending).map((id) => initial.records[id]).filter(Boolean);
       let cursor = null;
       let offset = 0;
       const incoming = {};
       do {
-        if (current.current.owner !== owner) return;
         const changes = pending.slice(offset, offset + 100);
         const response = await fetch("/api/sync", {
           method: "POST",
-          headers: { Authorization: "Bearer " + current.current.session.access_token, "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ changes, cursor }),
           signal: AbortSignal.timeout(15000),
         });
+        if (!access.current) return;
+        if (response.status === 401) { remember(false); return; }
         const result = await response.json();
         if (!response.ok) throw new Error(result.error);
         mergeCloud(incoming, result.records);
         cursor = result.next;
         offset += changes.length;
       } while (cursor || offset < pending.length);
-      const data = load(owner);
+      if (!access.current) return;
+
+      const data = load();
       for (const row of pending) {
         if (data.pending[row.id] === row.stamp) delete data.pending[row.id];
       }
@@ -132,50 +192,62 @@ export function usePlannerData() {
       for (const [id, stamp] of Object.entries(data.pending)) {
         if (data.records[id]?.stamp !== stamp) delete data.pending[id];
       }
-      store(owner, data);
-      if (current.current.owner === owner) setSnapshot({ owner, data });
-      updateStatus(Object.keys(data.pending).length ? "Есть изменения для отправки" : "Синхронизировано");
-    } catch (error) {
-      updateStatus(error.message || "Ошибка синхронизации");
+      store(data);
+      setSnapshot(data);
+      setStatus(Object.keys(data.pending).length ? "Есть изменения для отправки" : "Синхронизировано");
+    } catch {
+      if (access.current) setStatus("Ожидает повторной синхронизации");
     } finally {
-      busy.current.delete(owner);
+      busy.current = false;
     }
-  }, []);
+  }, [remember]);
 
-  const data = snapshot.owner === owner ? snapshot.data : unloaded;
-  const count = Object.keys(data.pending).length;
+  const data = snapshot ?? empty;
+  const ready = Boolean(unlocked && snapshot);
+  const pendingVersion = Object.values(data.pending).join(",");
   useEffect(() => {
-    if (!session || !online || snapshot.owner !== owner) return;
+    if (!ready || !online) return;
     const immediate = setTimeout(sync, 400);
-    const interval = setInterval(sync, 20000);
+    const interval = setInterval(sync, 10000);
     window.addEventListener("focus", sync);
     return () => {
       clearTimeout(immediate);
       clearInterval(interval);
       window.removeEventListener("focus", sync);
     };
-  }, [session, online, owner, snapshot.owner, count, sync]);
+  }, [ready, online, pendingVersion, sync]);
 
-  function importGuest() {
+  async function unlock(code) {
     try {
-      const guest = load("guest");
-      const tasks = Object.values(guest.records).filter(({ id, data }) => id.startsWith("t:") && data && !data.demo);
-      const taskIds = new Set(tasks.map(({ id }) => id));
-      const accountRecords = load(owner).records;
-      const edits = Object.values(guest.records).filter(({ id, data }) =>
-        data && (taskIds.has(id) || (id.startsWith("c:") && taskIds.has(id.slice(2, -11)))) && !Object.hasOwn(accountRecords, id),
-      ).map(({ id, data }) => [id, data]);
-      if (edits.length === 0) return 0;
-      return change(edits) ? edits.length : null;
+      const response = await fetch("/api/access", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code }),
+        signal: AbortSignal.timeout(10000),
+      });
+      const result = await response.json();
+      if (!response.ok) return result.error || "Не удалось открыть планировщик";
+      remember(true);
+      return "";
     } catch {
-      setError("Не удалось прочитать задачи с этого устройства");
-      return null;
+      return "Для входа подключитесь к интернету";
+    }
+  }
+
+  async function lock() {
+    try {
+      const response = await fetch("/api/access", { method: "DELETE", signal: AbortSignal.timeout(10000) });
+      if (!response.ok) throw new Error();
+      remember(false);
+      return "";
+    } catch {
+      return "Не удалось закрыть доступ. Проверьте подключение к интернету.";
     }
   }
 
   return {
-    ready: Boolean(owner && snapshot.owner === owner), records: data.records, change,
-    session, online, status: !online ? "Без интернета" : session ? status || "Ожидает синхронизации" : "На этом устройстве",
-    error, sync, importGuest,
+    unlocked, ready, records: ready ? data.records : empty.records, change,
+    status: !online ? "Без интернета" : status || "Ожидает синхронизации",
+    error, sync, lock, unlock,
   };
 }
